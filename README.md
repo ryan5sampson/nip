@@ -20,6 +20,10 @@ Homebrew's Python won't install packages globally, hence the venv. Run Footage F
 
 The first transcription downloads the Whisper model (about 1.6 GB).
 
+### Updates
+
+Footage Flow updates itself from GitHub each time it starts, and when you click **Update** at the bottom of the rail, which restarts it into the new version and reloads the page. It only takes changes that follow on from the code you have, so it never overwrites anything. If you've changed the code in this copy yourself, it skips the update and says why. It also waits while it's transcribing or saving. If an update adds a new dependency, run `.venv/bin/pip install -e .` again.
+
 ### The shared folder
 
 Everything lives in one folder in Google Drive, and Footage Flow is the way into it. The first time it runs, it asks you to choose that folder, and fills in what's missing:

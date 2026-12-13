@@ -21,6 +21,7 @@ from nip import brief, cli, ideas, post
 from nip.commands import kept_ranges, respell, tiers, timeline, unmarked
 
 PAGE = Path(__file__).with_name("viewer.html")
+REPO = Path(__file__).resolve().parent.parent  # the git checkout the app runs from
 LOCK = threading.Lock()  # one writer at a time for project.json and the .nip.json files
 STATE = {"transcribing": 0}  # videos the background ingest is working on
 SCAN = {"thread": None}  # the library scan, one at a time
@@ -983,7 +984,7 @@ class Handler(BaseHTTPRequestHandler):
                 cli.HOME.mkdir(parents=True, exist_ok=True)
                 cli.save(cli.HOME / "settings.json", {**cli.SETTINGS, "workspace": r.stdout.strip()})
                 self.send_json({"chosen": True})
-                threading.Timer(.3, lambda: os.execve(sys.executable, sys.orig_argv, {**os.environ, "NIP_RESTARTED": "1"})).start()
+                threading.Timer(.3, restart).start()
             elif p == ["api", "bundle"]:  # several projects become one, named by the user
                 names = body.get("projects")
                 if not isinstance(names, list) or not isinstance(body.get("name"), str):
@@ -995,6 +996,13 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     dest = cli.unbundle(self.project(str(body.get("project"))), str(body.get("video")))
                 self.send_json({"name": dest.name})
+            elif p == ["api", "update"]:  # the latest code from GitHub, then a restart into it
+                if STATE["transcribing"] or any(j["state"] in ("waiting", "saving") for j in SAVES):
+                    raise ValueError("Footage Flow is transcribing or saving; update once it's done")
+                changed = update()
+                self.send_json({"updated": changed})
+                if changed:
+                    threading.Timer(.3, restart).start()
             elif p == ["api", "add"]:
                 self.send_json({"added": pick_videos()})
             elif p == ["api", "reveal"]:  # select a finalized clip in Finder, to drag it into an editor
@@ -1079,7 +1087,31 @@ def watch_inbox():
         time.sleep(10)
 
 
+def update():
+    """Bring in the latest code from GitHub; True if it changed. Only a fast-forward, and never over changes made in this copy."""
+    git = lambda *a: subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True, timeout=60)
+    if not (REPO / ".git").exists():
+        raise ValueError("this copy of Footage Flow isn't from GitHub, so it can't update itself")
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        raise ValueError(f"the code in {REPO} has changes of its own, so it wasn't updated")
+    before = git("rev-parse", "HEAD").stdout
+    r = git("pull", "--ff-only", "-q")
+    if r.returncode:
+        raise ValueError(f"couldn't update: {(r.stderr or r.stdout).strip()}")
+    return git("rev-parse", "HEAD").stdout != before
+
+
+def restart(env=None):
+    os.execve(sys.executable, sys.orig_argv, env or {**os.environ, "NIP_RESTARTED": "1"})
+
+
 def serve(port=8765):
+    try:
+        if update():
+            print("Footage Flow updated; starting the new version")
+            restart(dict(os.environ))  # as first started, so the page still opens
+    except Exception as e:  # offline, or changes here: start the code as it is
+        print(f"update: {e}")
     cli.INBOX.mkdir(parents=True, exist_ok=True)
     if cli.WORK.is_dir():  # with Drive not running, making it would only confuse it
         for d in (cli.LIBRARY, cli.EXPORTS, cli.BRAND, cli.MUSIC):

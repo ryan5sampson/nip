@@ -543,6 +543,7 @@
   <symbol id="i-split" viewBox="0 0 16 16"><path d="M8 1.8v12.4M5.4 5.2 2.6 8l2.8 2.8M10.6 5.2 13.4 8l-2.8 2.8"/></symbol>
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 2.6v10.8M2.6 8h10.8"/></symbol>
   <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.6 4.2h10.8M6.2 4.2V2.6h3.6v1.6M3.8 4.2l.8 9.4h6.8l.8-9.4"/></symbol>
+  <symbol id="i-update" viewBox="0 0 16 16"><path d="M8 2.6v7.6M4.8 7l3.2 3.2L11.2 7M2.6 12.8h10.8"/></symbol>
   <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.6 3.2 2.6 6.2l3 3M2.6 6.2h7.2a3.8 3.8 0 0 1 0 7.6H7"/></symbol>
   <symbol id="i-in" viewBox="0 0 16 16"><path d="M7 2.6H4.4v10.8H7M8.6 8h5M11.4 5.6 13.6 8l-2.2 2.4"/></symbol>
   <symbol id="i-out" viewBox="0 0 16 16"><path d="M9 2.6h2.6v10.8H9M2.4 8h5M5.2 5.6 7.4 8l-2.2 2.4"/></symbol>
@@ -559,6 +560,7 @@
     <div id="stages"></div>
     <div class="spacer"></div>
     <button class="nav" id="vocabulary" title="Names and words the transcript should spell your way. Opens the list in TextEdit."><svg class="i"><use href="#i-text"/></svg>Words</button>
+    <button class="nav" id="update" title="Get the latest Footage Flow from GitHub and restart into it. It also updates each time it starts."><svg class="i"><use href="#i-update"/></svg>Update</button>
   </nav>
 
   <div class="main">
@@ -2968,6 +2970,15 @@ try { showNip(localStorage.getItem('nip') === 'open'); } catch {}
 drawChat();
 
 // ---------- adding videos: the Finder picker moves them in; drops onto the page upload them ----------
+$('#update').onclick = e => run(e.currentTarget, 'Checking for updates…', async () => {
+  if (!(await api('/api/update', {})).updated) return status('Footage Flow is up to date');
+  status('Updated. Restarting…', false, true);
+  await new Promise(r => setTimeout(r, 1500));  // the old version stops first
+  for (;;) {
+    try { await api('/api/status'); return location.reload(); } catch {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+});
 $('#vocabulary').onclick = () => api('/api/open', {what: 'vocabulary'}).catch(e => status(e.message, true));
 $('#addvideos').onclick = () => onIdeas ? editIdea(null) : onVideos ? addFinished() : run($('#addvideos'), 'Pick videos in the Finder window…', async () => {
   const r = await api('/api/add', {});
