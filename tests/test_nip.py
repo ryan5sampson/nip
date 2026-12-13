@@ -635,6 +635,34 @@ class Viewer(unittest.TestCase):
                 server.shutdown()
 
 
+class SelfUpdate(unittest.TestCase):
+    def test_pulls_new_code_but_never_over_changes_here(self):
+        import nip.view as view
+        git = lambda d, *a: subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            git(d, "init", "-q", "-b", "main", "origin")
+            (d / "origin" / "a.txt").write_text("1")
+            git(d / "origin", "add", "a.txt")
+            git(d / "origin", "commit", "-qm", "one")
+            git(d, "clone", "-q", "origin", "here")
+            with mock.patch.object(view, "REPO", d / "here"):
+                self.assertFalse(view.update())  # nothing new
+                (d / "origin" / "a.txt").write_text("2")
+                git(d / "origin", "commit", "-qam", "two")
+                self.assertTrue(view.update())
+                self.assertEqual((d / "here" / "a.txt").read_text(), "2")
+                (d / "origin" / "a.txt").write_text("3")
+                git(d / "origin", "commit", "-qam", "three")
+                (d / "here" / "a.txt").write_text("mine")
+                with self.assertRaises(ValueError):
+                    view.update()
+                self.assertEqual((d / "here" / "a.txt").read_text(), "mine")
+            with mock.patch.object(view, "REPO", d):
+                with self.assertRaises(ValueError):  # not a checkout
+                    view.update()
+
+
 class Unbundle(unittest.TestCase):
     def test_take_a_video_out_of_a_bundle(self):
         import nip.cli as cli
