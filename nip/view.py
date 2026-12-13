@@ -991,6 +991,10 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     dest = cli.bundle([self.project(str(n)) for n in dict.fromkeys(names)], body["name"])
                 self.send_json({"name": dest.name})
+            elif p == ["api", "unbundle"]:  # one video out of a bundle, back on its own
+                with LOCK:
+                    dest = cli.unbundle(self.project(str(body.get("project"))), str(body.get("video")))
+                self.send_json({"name": dest.name})
             elif p == ["api", "add"]:
                 self.send_json({"added": pick_videos()})
             elif p == ["api", "reveal"]:  # select a finalized clip in Finder, to drag it into an editor

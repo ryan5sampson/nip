@@ -635,6 +635,29 @@ class Viewer(unittest.TestCase):
                 server.shutdown()
 
 
+class Unbundle(unittest.TestCase):
+    def test_take_a_video_out_of_a_bundle(self):
+        import nip.cli as cli
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "LIBRARY", Path(d)):
+            proj = Path(d) / "2026-12-13_demo"
+            (proj / "raw").mkdir(parents=True)
+            for stem in ("a", "b"):
+                (proj / "raw" / f"{stem}.mov").write_bytes(b"v")
+                cli.save(proj / f"{stem}.nip.json", {"source": f"{stem}.mov", "edit": {"description": "beach day" if stem == "b" else None, "tags": ["beach"]}})
+            cli.save(proj / "project.json", {"description": "demo", "tags": [], "clips": ["a", "b"], "stage": "processing",
+                                             "stories": [{"id": 1, "pieces": [{"stem": "a", "start": 0, "end": 1}]}]})
+            with self.assertRaises(ValueError):
+                cli.unbundle(proj, "a")  # an edit uses it
+            out = cli.unbundle(proj, "b")
+            self.assertEqual(out.name, "2026-12-13_beach-day")
+            self.assertEqual(cli.load(out / "project.json"), {"description": "beach day", "tags": ["beach"], "clips": ["b"], "stories": [], "stage": "processing"})
+            self.assertEqual(([f.name for f in (out / "raw").iterdir()], cli.load(proj / "project.json")["clips"]), (["b.mov"], ["a"]))
+            self.assertFalse((proj / "b.nip.json").exists())
+            for stem in ("a", "nope"):
+                with self.assertRaises(ValueError):  # the last video, or one not in it
+                    cli.unbundle(proj, stem)
+
+
 class Export(unittest.TestCase):
     def test_ingest_and_export_end_to_end(self):
         import nip.cli as cli

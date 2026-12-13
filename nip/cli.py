@@ -415,6 +415,28 @@ def bundle(projs, title):
     return dest
 
 
+def unbundle(proj, stem):
+    """Take one video out of a bundle into its own project, its edits with it; the reverse of bundle() for one video."""
+    info = load(proj / "project.json")
+    if stem not in info["clips"] or len(info["clips"]) < 2:
+        raise ValueError("only a video in a bundle of two or more can be taken out")
+    if stage_of(info) not in ("inbox", "processing"):
+        raise ValueError("only footage in the inbox or processing can be taken apart")
+    if any(p["stem"] == stem for s in info.get("stories", []) for p in s["pieces"]):
+        raise ValueError("a video edit in this bundle uses that video; delete the edit first")
+    clip = load(proj / f"{stem}.nip.json")
+    desc = clip["edit"]["description"]
+    dest = free_path(f"{proj.name[:10]}_{slug(desc or stem)}")
+    (dest / "raw").mkdir(parents=True)
+    shutil.move(proj / "raw" / clip["source"], dest / "raw" / clip["source"])
+    shutil.move(proj / f"{stem}.nip.json", dest / f"{stem}.nip.json")
+    save(dest / "project.json", {"description": desc, "tags": clip["edit"]["tags"], "clips": [stem], "stories": [], "stage": stage_of(info)})
+    info["clips"].remove(stem)
+    save(proj / "project.json", info)
+    (proj / "thumb.jpg").unlink(missing_ok=True)  # it may show the video that left
+    return dest
+
+
 def stage_of(info):
     stage = info.get("stage", "inbox")
     if stage in STAGES:
