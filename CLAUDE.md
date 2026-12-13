@@ -3,7 +3,7 @@
 Voice-directed footage prep for an Apple Silicon Mac. The app is Footage Flow; NIP is its assistant (the voice wake word, and the Claude-backed editing in the app). The code, the `nip` command, `~/NIP` and `.nip.json` keep the short name. Footage Flow does not finish videos; it cuts footage down so the final edit in CapCut is fast.
 
 - `nip/commands.py`: transcript words → edit decisions (takes, cuts, markers, tags). Pure, no I/O. All voice-command rules live here.
-- `nip/cli.py`: inbox → projects → transcription (mlx-whisper) → report → finalize (kept clips to the Drive library) → handoff (picked clips to a folder) → videos (finished videos and their captions, Drafts → Unposted → Posted).
+- `nip/cli.py`: inbox → projects → transcription (mlx-whisper) → report → finalize (kept clips to the Drive library) → handoff (picked clips to a folder) → videos (finished videos and their captions, Drafts → Unposted → Posted) → photos (inbox photos, named, then copied whole into `Photos/<name> (<date>)`, HEIC converted to JPEG with `sips`).
 - `nip/view.py` + `nip/viewer.html`: the local app (`nip`): inbox, review, hand edits, the clip library. Stdlib server on 127.0.0.1.
 - `nip/ideas.py`: video ideas, a JSON file each in the workspace's `Ideas` folder, so Claude's Drive connector can add them too (it can only create files, so a newer file with the same id wins).
 - `nip/post.py`: posting finished videos through Zernio (it holds the platforms' approval): TikTok and Instagram in one request, YouTube in its own. The API key lives in `~/NIP/zernio-key.txt`, never the workspace.

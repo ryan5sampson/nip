@@ -635,6 +635,29 @@ class Viewer(unittest.TestCase):
                 server.shutdown()
 
 
+class Unbundle(unittest.TestCase):
+    def test_take_a_video_out_of_a_bundle(self):
+        import nip.cli as cli
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "LIBRARY", Path(d)):
+            proj = Path(d) / "2026-12-13_demo"
+            (proj / "raw").mkdir(parents=True)
+            for stem in ("a", "b"):
+                (proj / "raw" / f"{stem}.mov").write_bytes(b"v")
+                cli.save(proj / f"{stem}.nip.json", {"source": f"{stem}.mov", "edit": {"description": "beach day" if stem == "b" else None, "tags": ["beach"]}})
+            cli.save(proj / "project.json", {"description": "demo", "tags": [], "clips": ["a", "b"], "stage": "processing",
+                                             "stories": [{"id": 1, "pieces": [{"stem": "a", "start": 0, "end": 1}]}]})
+            with self.assertRaises(ValueError):
+                cli.unbundle(proj, "a")  # an edit uses it
+            out = cli.unbundle(proj, "b")
+            self.assertEqual(out.name, "2026-12-13_beach-day")
+            self.assertEqual(cli.load(out / "project.json"), {"description": "beach day", "tags": ["beach"], "clips": ["b"], "stories": [], "stage": "processing"})
+            self.assertEqual(([f.name for f in (out / "raw").iterdir()], cli.load(proj / "project.json")["clips"]), (["b.mov"], ["a"]))
+            self.assertFalse((proj / "b.nip.json").exists())
+            for stem in ("a", "nope"):
+                with self.assertRaises(ValueError):  # the last video, or one not in it
+                    cli.unbundle(proj, stem)
+
+
 class Export(unittest.TestCase):
     def test_ingest_and_export_end_to_end(self):
         import nip.cli as cli
@@ -1420,6 +1443,48 @@ class Ideas(unittest.TestCase):
                 ideas.clean(body)
         with self.assertRaises(ValueError):
             ideas.clean({"notes": "x"}, new=True)
+
+
+class Photos(unittest.TestCase):
+    def test_inbox_photos_are_grouped_named_and_saved_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            local, drive, photos = d / "inbox", d / "Drive Inbox", d / "Photos"
+            (drive / "Party").mkdir(parents=True)
+            local.mkdir()
+            for f in (drive / "a.HEIC", drive / "b.jpg", drive / "Party" / "c.png", local / "d.webp"):
+                f.write_bytes(b"x" * 10)
+            (drive / "clip.mov").write_bytes(b"v")  # videos are left for the video inbox
+            with mock.patch.multiple(cli, INBOX=local, DRIVE_INBOX=drive, PHOTOS=photos), mock.patch.object(cli, "settled", return_value=True):
+                groups = {g["id"]: g for g in cli.photo_groups()}
+                self.assertEqual({k: (g["name"], g["files"]) for k, g in groups.items()},
+                                 {"local/": ("", ["d.webp"]), "drive/": ("", ["a.HEIC", "b.jpg"]), "drive/Party": ("Party", ["c.png"])})
+                r = cli.save_photos("drive/", "Christmas Linderball!")
+                self.assertEqual(r["count"], 2)
+                self.assertRegex(r["folder"], r"^Christmas Linderball \(\d{4}-\d\d-\d\d\)$")
+                self.assertEqual(sorted(f.name for f in (photos / r["folder"]).iterdir()), ["a.HEIC", "b.jpg"])
+                self.assertEqual(sorted(f.name for f in drive.iterdir()), ["Party", "clip.mov"])
+                cli.save_photos("drive/Party", "Party")
+                self.assertFalse((drive / "Party").exists())  # an emptied folder goes; the inbox itself stays
+                for bad in (("drive/../x", "n"), ("nowhere/", "n"), ("local/", "  ")):
+                    with self.assertRaises(ValueError):
+                        cli.save_photos(*bad)
+                self.assertTrue((local / "d.webp").exists())
+
+    def test_heic_becomes_jpeg_where_sips_can_convert_it(self):
+        def sips(cmd, **_):
+            Path(cmd[-1]).write_bytes(b"jpeg")
+            return subprocess.CompletedProcess(cmd, 0)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for f in ("a.HEIC", "b.heic", "b.jpg"):
+                (d / "inbox" / f).parent.mkdir(exist_ok=True)
+                (d / "inbox" / f).write_bytes(b"x")
+            with mock.patch.multiple(cli, INBOX=d / "inbox", DRIVE_INBOX=None, PHOTOS=d / "Photos"), mock.patch.object(cli, "settled", return_value=True), \
+                    mock.patch.object(cli.shutil, "which", return_value="/usr/bin/sips"), mock.patch.object(cli.subprocess, "run", side_effect=sips):
+                r = cli.save_photos("local/", "Snow")
+            self.assertEqual(sorted(f.name for f in (d / "Photos" / r["folder"]).iterdir()), ["a.jpg", "b.heic", "b.jpg"])  # b.heic would collide
+            self.assertEqual((d / "Photos" / r["folder"] / "a.jpg").read_bytes(), b"jpeg")
 
 
 if __name__ == "__main__":

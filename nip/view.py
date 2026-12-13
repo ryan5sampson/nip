@@ -28,7 +28,7 @@ NO_DRIVE = "Google Drive isn’t answering, so nothing was deleted. Try again in
 SAVES, JOBS = [], queue.Queue()  # footage being completed, newest last, kept until dismissed; and what's left to do, one at a time
 DOWNLOADS = Path.home() / "Downloads"
 PICK_FOLDER = 'POSIX path of (choose folder with prompt "Choose your shared Footage Flow folder in Google Drive")'
-PICK = """set picked to choose file of type {"public.movie"} with prompt "Add videos to Footage Flow" with multiple selections allowed
+PICK = """set picked to choose file of type {"public.movie", "public.image"} with prompt "Add videos or photos to Footage Flow" with multiple selections allowed
 set out to ""
 repeat with f in picked
   set out to out & POSIX path of f & linefeed
@@ -38,19 +38,19 @@ out"""
 
 def picked():
     r = subprocess.run(["osascript", "-e", PICK], capture_output=True, text=True)  # Cancel exits 1 with nothing picked
-    return [v for v in map(Path, r.stdout.splitlines()) if v.suffix.lower() in cli.VIDEO and v.is_file()]
+    return [v for v in map(Path, r.stdout.splitlines()) if v.suffix.lower() in cli.VIDEO | cli.IMAGES and v.is_file()]
 
 
 def pick_videos():
-    """The macOS file picker; the videos picked move into the inbox."""
+    """The macOS file picker; the videos and photos picked move into the inbox."""
     return [cli.move_free(v, cli.INBOX).name for v in picked()]
 
 
 def upload(handler, name):
     """A video dropped on the page, streamed into the inbox. A browser can't move the original, so the same file in
     Downloads (same name and size) goes to the Trash."""
-    if Path(name).name != name or Path(name).suffix.lower() not in cli.VIDEO:
-        raise ValueError("only .mov, .mp4 and .m4v videos can be added")
+    if Path(name).name != name or Path(name).suffix.lower() not in cli.VIDEO | cli.IMAGES:
+        raise ValueError("only videos (.mov, .mp4, .m4v) and photos (.heic, .jpg, .png, .webp) can be added")
     size = int(handler.headers.get("Content-Length", 0))
     cli.INBOX.mkdir(parents=True, exist_ok=True)
     part = cli.INBOX / f".{name}.{time.time_ns()}.part"  # hidden, and not a video suffix, so the inbox waits until it's whole
@@ -347,6 +347,17 @@ def video_thumb(p):
     return out
 
 
+def photo_thumb(f):
+    """A small JPEG of an inbox photo, kept on this Mac. Chrome can't show HEIC, and sips (built into macOS) reads it reliably."""
+    out = cli.HOME / "video-thumbs" / f"{hashlib.md5(f'{f}{f.stat().st_mtime}'.encode()).hexdigest()}.jpg"
+    if not out.exists():
+        out.parent.mkdir(exist_ok=True)
+        cmd = (["sips", "-s", "format", "jpeg", "-Z", "360", str(f), "--out", str(out)] if shutil.which("sips") else
+               ["ffmpeg", "-v", "error", "-y", "-i", str(f), "-frames:v", "1", "-vf", "scale=360:-2", str(out)])
+        subprocess.run(cmd, check=True, capture_output=True)
+    return out
+
+
 def caption_fields(body):
     """What the review screen saves, checked."""
     caps = {k: body.get(k) for k in ("instagram", "tiktok")}
@@ -440,6 +451,13 @@ class Handler(BaseHTTPRequestHandler):
                                 "unreadable": sum(1 for f in cli.UNREADABLE.iterdir() if not f.name.startswith(".")) if cli.UNREADABLE.exists() else 0,
                                 "claude": "plan" if shutil.which("claude") else
                                 "api" if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") else ""})
+            elif p == ["api", "photos"]:
+                self.send_json(cli.photo_groups())
+            elif len(p) == 4 and p[0] == "photothumb":  # /photothumb/<inbox>/<folder, or empty for loose photos>/<file>
+                f = cli.photo_dir(f"{p[1]}/{p[2]}") / p[3]
+                if f.suffix.lower() not in cli.IMAGES or not f.is_file():
+                    raise FileNotFoundError
+                self.send_file(photo_thumb(f), "image/jpeg")
             elif p == ["api", "saves"]:
                 self.send_json(SAVES)
             elif p == ["api", "projects"]:
@@ -930,6 +948,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(NO_DRIVE)
                 cli.delete_video(body.get("id"))
                 self.send_json({})
+            elif p == ["api", "photos", "save"]:  # name a group of inbox photos and file them in Photos
+                if not library_answers():
+                    raise ValueError("Google Drive isn’t answering, so the photos stayed in the inbox. Try again in a moment.")
+                self.send_json(cli.save_photos(body.get("id"), body.get("name", "")))
             elif p == ["api", "ideas", "add"]:
                 self.send_json({"id": ideas.add(body)})
             elif p == ["api", "ideas", "delete"]:
@@ -969,6 +991,10 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     dest = cli.bundle([self.project(str(n)) for n in dict.fromkeys(names)], body["name"])
                 self.send_json({"name": dest.name})
+            elif p == ["api", "unbundle"]:  # one video out of a bundle, back on its own
+                with LOCK:
+                    dest = cli.unbundle(self.project(str(body.get("project"))), str(body.get("video")))
+                self.send_json({"name": dest.name})
             elif p == ["api", "add"]:
                 self.send_json({"added": pick_videos()})
             elif p == ["api", "reveal"]:  # select a finalized clip in Finder, to drag it into an editor
@@ -993,6 +1019,10 @@ class Handler(BaseHTTPRequestHandler):
                     target = cli.video_path(body.get("id"))
                 elif body.get("what") == "videos":
                     target = cli.VIDEOS
+                elif body.get("what") == "photos":  # one saved group's folder, or all of Photos
+                    target = cli.PHOTOS / Path(str(body.get("folder") or "")).name
+                    if not target.is_dir():
+                        raise FileNotFoundError
                 elif body.get("what") == "unreadable" and cli.UNREADABLE.exists():
                     target = cli.UNREADABLE
                 elif body.get("what") == "finalized":

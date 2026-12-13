@@ -27,6 +27,7 @@ SHELVES = ("Unused", "Used")  # the library's two folders; a bundle's folder sit
 EXPORTS = HANDOFFS = WORK / "Exports"  # everything headed to CapCut: picked clips and NIP's edits, a folder each
 DRIVE_INBOX = WORK / "Inbox" if CONFIGURED else None  # footage added to the shared folder, from a phone or anywhere
 VIDEOS = WORK / "Videos"  # finished videos, a folder each
+PHOTOS = WORK / "Photos"  # photos from the inbox, a named folder each
 DRAFTS = DATA / "Drafts"  # not on the shelf until the user has read the captions
 VIDEO_SHELVES = ("Drafts", "Unposted", "Posted")
 STYLE, CAPTION_EDITS = BRAND / "Caption Style.md", DATA / "Caption Edits.json"  # how captions should sound, and what the user changed in drafts
@@ -414,6 +415,28 @@ def bundle(projs, title):
     return dest
 
 
+def unbundle(proj, stem):
+    """Take one video out of a bundle into its own project, its edits with it; the reverse of bundle() for one video."""
+    info = load(proj / "project.json")
+    if stem not in info["clips"] or len(info["clips"]) < 2:
+        raise ValueError("only a video in a bundle of two or more can be taken out")
+    if stage_of(info) not in ("inbox", "processing"):
+        raise ValueError("only footage in the inbox or processing can be taken apart")
+    if any(p["stem"] == stem for s in info.get("stories", []) for p in s["pieces"]):
+        raise ValueError("a video edit in this bundle uses that video; delete the edit first")
+    clip = load(proj / f"{stem}.nip.json")
+    desc = clip["edit"]["description"]
+    dest = free_path(f"{proj.name[:10]}_{slug(desc or stem)}")
+    (dest / "raw").mkdir(parents=True)
+    shutil.move(proj / "raw" / clip["source"], dest / "raw" / clip["source"])
+    shutil.move(proj / f"{stem}.nip.json", dest / f"{stem}.nip.json")
+    save(dest / "project.json", {"description": desc, "tags": clip["edit"]["tags"], "clips": [stem], "stories": [], "stage": stage_of(info)})
+    info["clips"].remove(stem)
+    save(proj / "project.json", info)
+    (proj / "thumb.jpg").unlink(missing_ok=True)  # it may show the video that left
+    return dest
+
+
 def stage_of(info):
     stage = info.get("stage", "inbox")
     if stage in STAGES:
@@ -759,6 +782,72 @@ def video_file(p):
 
 
 IMAGES = {".jpg", ".jpeg", ".png", ".heic", ".webp"}
+
+
+def inboxes():
+    return {"local": INBOX, **({"drive": DRIVE_INBOX} if DRIVE_INBOX and DRIVE_INBOX.is_dir() else {})}
+
+
+def photo_groups():
+    """Photos waiting in either inbox: the loose ones together, and each folder on its own. Videos beside them go on as before."""
+    out = []
+    for root, inbox in inboxes().items():
+        for folder in [None, *sorted(d for d in inbox.glob("[!.]*") if d.is_dir())] if inbox.is_dir() else []:
+            files = sorted(f.name for f in (folder or inbox).iterdir() if f.suffix.lower() in IMAGES and not f.name.startswith(".") and settled(f))
+            if files:
+                out.append({"id": f"{root}/{folder.name if folder else ''}", "name": folder.name if folder else "", "files": files})
+    return out
+
+
+def photo_dir(group):
+    root, _, folder = str(group).partition("/")
+    inbox = inboxes().get(root)
+    if not inbox or folder != Path(folder).name or folder.startswith("."):
+        raise ValueError("those photos aren't in the inbox")
+    return inbox / folder if folder else inbox
+
+
+def to_jpeg(f, out):
+    """An iPhone HEIC as a JPEG, which every app and site opens; sips keeps its orientation, date and location. False if it can't be done here.
+    shortcut: only macOS's sips converts (ffmpeg can save one tile of an iPhone HEIC as if it were the photo); add pillow-heif for the mini PC."""
+    if not shutil.which("sips"):
+        return False
+    r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "92", str(f), "--out", str(out)], capture_output=True)
+    if r.returncode or not out.is_file() or not out.stat().st_size:
+        out.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def save_photos(group, name):
+    """Copy a group's photos into their own folder in Photos, HEIC as JPEG; only once every copy is whole do they leave the inbox."""
+    src, title = photo_dir(group), file_name(str(name))
+    if not title:
+        raise ValueError("give the photos a name")
+    files = [f for f in sorted(src.iterdir()) if f.suffix.lower() in IMAGES and not f.name.startswith(".") and settled(f)] if src.is_dir() else []
+    if not files:
+        raise ValueError("those photos aren't in the inbox anymore")
+    tmp = PHOTOS / f".{title}.building"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    names = {f.name.lower() for f in files}
+    try:
+        for f in files:
+            jpg = tmp / f"{f.stem}.jpg"
+            if f.suffix.lower() == ".heic" and jpg.name.lower() not in names and to_jpeg(f, jpg):
+                continue  # a same-named JPEG in the batch would collide, so that HEIC stays as it is
+            shutil.copyfile(f, tmp / f.name)  # not copy2: Drive's own file ids must not come along
+            if (tmp / f.name).stat().st_size != f.stat().st_size:
+                raise OSError(f"{f.name} didn't copy whole, so the photos stay in the inbox")
+        dest = move_free(tmp, PHOTOS, f"{title} ({date.today()})")
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    for f in files:
+        f.unlink()
+    if src not in inboxes().values() and not any(src.iterdir()):
+        src.rmdir()
+    return {"folder": dest.name, "count": len(files)}
 
 
 def video_cover(p):
