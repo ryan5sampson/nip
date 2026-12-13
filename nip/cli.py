@@ -807,8 +807,20 @@ def photo_dir(group):
     return inbox / folder if folder else inbox
 
 
+def to_jpeg(f, out):
+    """An iPhone HEIC as a JPEG, which every app and site opens; sips keeps its orientation, date and location. False if it can't be done here.
+    shortcut: only macOS's sips converts (ffmpeg can save one tile of an iPhone HEIC as if it were the photo); add pillow-heif for the mini PC."""
+    if not shutil.which("sips"):
+        return False
+    r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "92", str(f), "--out", str(out)], capture_output=True)
+    if r.returncode or not out.is_file() or not out.stat().st_size:
+        out.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def save_photos(group, name):
-    """Copy a group's photos, untouched, into their own folder in Photos; only once every copy is whole do they leave the inbox."""
+    """Copy a group's photos into their own folder in Photos, HEIC as JPEG; only once every copy is whole do they leave the inbox."""
     src, title = photo_dir(group), file_name(str(name))
     if not title:
         raise ValueError("give the photos a name")
@@ -818,8 +830,12 @@ def save_photos(group, name):
     tmp = PHOTOS / f".{title}.building"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
+    names = {f.name.lower() for f in files}
     try:
         for f in files:
+            jpg = tmp / f"{f.stem}.jpg"
+            if f.suffix.lower() == ".heic" and jpg.name.lower() not in names and to_jpeg(f, jpg):
+                continue  # a same-named JPEG in the batch would collide, so that HEIC stays as it is
             shutil.copyfile(f, tmp / f.name)  # not copy2: Drive's own file ids must not come along
             if (tmp / f.name).stat().st_size != f.stat().st_size:
                 raise OSError(f"{f.name} didn't copy whole, so the photos stay in the inbox")

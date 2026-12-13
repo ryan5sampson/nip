@@ -990,7 +990,7 @@ function drawLibrary() {
     ? `<div class="empty" style="grid-column:1/-1">${$('#search').value ? `${icon('search')}<b>No Results</b>Nothing matches “${esc($('#search').value)}”.` : `${icon(STAGES[stageFilter][1])}<b>Nothing in ${STAGES[stageFilter][0]}</b>${stageFilter === 'inbox' ? 'Drop videos on this window, or upload them to the Inbox folder on Drive.' : ''}`}</div>`
     : `<div class="empty" style="grid-column:1/-1">${icon('tray')}<b>No Footage Yet</b>Click Add Videos… or drop videos on this window. They’ll appear here once transcribed.</div>`);
 }
-// ---------- photos: named in the inbox, then saved as they are to Photos/<name> ----------
+// ---------- photos: named in the inbox, then saved to Photos/<name>, HEIC as JPEG ----------
 const photoUrl = (g, file) => `/photothumb/${g.id.split('/').map(enc).join('/')}/${enc(file)}`;
 function loadPhotos() {
   return api('/api/photos').then(g => { if (JSON.stringify(g) !== JSON.stringify(photoGroups)) { photoGroups = g; drawLibrary(); } }).catch(() => {});
@@ -998,7 +998,7 @@ function loadPhotos() {
 function namePhotos(id) {
   const g = openPhotos = photoGroups.find(x => x.id === id);
   if (!g) return;
-  $('#phototext').textContent = `${plural(g.files.length, 'photo')} from the ${g.id.startsWith('drive/') ? 'Drive' : 'local'} inbox. They’re saved as they are to their own folder in Photos.`;
+  $('#phototext').textContent = `${plural(g.files.length, 'photo')} from the ${g.id.startsWith('drive/') ? 'Drive' : 'local'} inbox. They’re saved to their own folder in Photos, with iPhone HEIC photos turned into JPEG.`;
   $('#photogrid').innerHTML = g.files.map(f => `<img loading="lazy" alt="${esc(f)}" title="${esc(f)}" src="${photoUrl(g, f)}">`).join('');
   $('#photoname').value = g.name;
   $('#photodlg').returnValue = '';

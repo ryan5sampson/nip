@@ -1471,6 +1471,21 @@ class Photos(unittest.TestCase):
                         cli.save_photos(*bad)
                 self.assertTrue((local / "d.webp").exists())
 
+    def test_heic_becomes_jpeg_where_sips_can_convert_it(self):
+        def sips(cmd, **_):
+            Path(cmd[-1]).write_bytes(b"jpeg")
+            return subprocess.CompletedProcess(cmd, 0)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for f in ("a.HEIC", "b.heic", "b.jpg"):
+                (d / "inbox" / f).parent.mkdir(exist_ok=True)
+                (d / "inbox" / f).write_bytes(b"x")
+            with mock.patch.multiple(cli, INBOX=d / "inbox", DRIVE_INBOX=None, PHOTOS=d / "Photos"), mock.patch.object(cli, "settled", return_value=True), \
+                    mock.patch.object(cli.shutil, "which", return_value="/usr/bin/sips"), mock.patch.object(cli.subprocess, "run", side_effect=sips):
+                r = cli.save_photos("local/", "Snow")
+            self.assertEqual(sorted(f.name for f in (d / "Photos" / r["folder"]).iterdir()), ["a.jpg", "b.heic", "b.jpg"])  # b.heic would collide
+            self.assertEqual((d / "Photos" / r["folder"] / "a.jpg").read_bytes(), b"jpeg")
+
 
 if __name__ == "__main__":
     unittest.main()
