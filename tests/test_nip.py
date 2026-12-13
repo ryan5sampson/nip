@@ -1422,5 +1422,32 @@ class Ideas(unittest.TestCase):
             ideas.clean({"notes": "x"}, new=True)
 
 
+class Photos(unittest.TestCase):
+    def test_inbox_photos_are_grouped_named_and_saved_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            local, drive, photos = d / "inbox", d / "Drive Inbox", d / "Photos"
+            (drive / "Party").mkdir(parents=True)
+            local.mkdir()
+            for f in (drive / "a.HEIC", drive / "b.jpg", drive / "Party" / "c.png", local / "d.webp"):
+                f.write_bytes(b"x" * 10)
+            (drive / "clip.mov").write_bytes(b"v")  # videos are left for the video inbox
+            with mock.patch.multiple(cli, INBOX=local, DRIVE_INBOX=drive, PHOTOS=photos), mock.patch.object(cli, "settled", return_value=True):
+                groups = {g["id"]: g for g in cli.photo_groups()}
+                self.assertEqual({k: (g["name"], g["files"]) for k, g in groups.items()},
+                                 {"local/": ("", ["d.webp"]), "drive/": ("", ["a.HEIC", "b.jpg"]), "drive/Party": ("Party", ["c.png"])})
+                r = cli.save_photos("drive/", "Christmas Linderball!")
+                self.assertEqual(r["count"], 2)
+                self.assertRegex(r["folder"], r"^Christmas Linderball \(\d{4}-\d\d-\d\d\)$")
+                self.assertEqual(sorted(f.name for f in (photos / r["folder"]).iterdir()), ["a.HEIC", "b.jpg"])
+                self.assertEqual(sorted(f.name for f in drive.iterdir()), ["Party", "clip.mov"])
+                cli.save_photos("drive/Party", "Party")
+                self.assertFalse((drive / "Party").exists())  # an emptied folder goes; the inbox itself stays
+                for bad in (("drive/../x", "n"), ("nowhere/", "n"), ("local/", "  ")):
+                    with self.assertRaises(ValueError):
+                        cli.save_photos(*bad)
+                self.assertTrue((local / "d.webp").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -78,7 +78,7 @@
   .inbox { display: flex; align-items: center; gap: 7px; color: var(--secondary); font-size: 12px; }
   .inbox b { color: var(--label); font-weight: 500; }
   .inbox .spin { width: 12px; height: 12px; border: 1.5px solid var(--tertiary); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
-  body.dropping::after { content: "Drop videos to add them to the inbox"; position: fixed; inset: 10px; z-index: 100; display: grid; place-items: center; border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--label); font-size: 20px; font-weight: 600; pointer-events: none; }
+  body.dropping::after { content: "Drop videos or photos to add them to the inbox"; position: fixed; inset: 10px; z-index: 100; display: grid; place-items: center; border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--label); font-size: 20px; font-weight: 600; pointer-events: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .main { display: grid; grid-template-rows: 60px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; }
   body.nip-open:not(.editing) .main { grid-template-columns: minmax(0, 1fr) 320px; }
@@ -290,6 +290,10 @@
   @media (max-width: 1000px) { .crow, .crowhead { grid-template-columns: 26px 40px minmax(0, 2fr) minmax(0, 1.4fr) 52px; } .crow > :nth-child(n+6), .crowhead > :nth-child(n+6) { display: none; } }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px 12px; padding-top: 14px; }
   .tile { color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 6px; border-radius: 10px; }
+  .tile[data-photos] { cursor: pointer; }
+  #photodlg { width: min(640px, 94vw); }
+  .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 4px; max-height: 46vh; overflow-y: auto; margin: 8px 0 10px; }
+  .pgrid img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; background: var(--fill); display: block; }
   .tile .thumb { aspect-ratio: 3 / 4; border-radius: 8px; background: #000 center / cover no-repeat; box-shadow: 0 0 0 .5px var(--separator); transition: box-shadow .12s; }
   .tile:hover .thumb, .tile:focus-visible .thumb { box-shadow: 0 0 0 3px var(--accent); }
   .tile:focus-visible { outline: none; }
@@ -822,6 +826,13 @@
   <div id="transcripttext"></div>
   <div class="actions-line"><button class="btn default" value="">Close</button></div>
 </form></dialog>
+<dialog id="photodlg"><form method="dialog">
+  <b>Name These Photos</b>
+  <p id="phototext"></p>
+  <div class="pgrid" id="photogrid"></div>
+  <input type="text" id="photoname" maxlength="80" required aria-label="Name for these photos" placeholder="What are these photos of?" style="width:100%">
+  <div class="actions-line"><button type="button" class="btn" onclick="this.closest('dialog').close()">Cancel</button><button class="btn default" value="ok">Save Photos</button></div>
+</form></dialog>
 <dialog id="bundle"><form method="dialog">
   <b>Bundle Footage</b>
   <p id="bundletext"></p>
@@ -840,6 +851,7 @@ const enc = encodeURIComponent;
 const plural = (n, w, many = w + 's') => `${n} ${n === 1 ? w : many}`;
 let onIdeas = false, ideaList = null, ideaStatuses = [], openIdea = null, onInbox = false, inboxItems = null, inboxState = {}, inboxError = '', inboxView = {platform: '', days: 7, newest: true, autolike: true};
 try { inboxView.autolike = localStorage.getItem('autolike') !== 'off'; } catch {}
+let photoGroups = [], openPhotos = null;  // photos waiting in the inbox to be named, a group per folder plus the loose ones
 let projects = [], clips = [], chosen = new Map(), onClips = false, openClip = null, tagFilter = new Set(), stageFilter = 'inbox', lastList = '#/', onVideos = false, vids = [], vidShelf = 'Unposted', openVid = null, data = null, proj = '', clipIdx = 0;
 let nipT = null, nipMode = 'at', playing = null, pendingSeek = null, kept = [], keptAll = [], segs = [], allSegs = [], openGap = null, openSeg = null, naming = null, picked = null, justPicked = false, mergeArmed = false, grip = null, gripped = false, lastT = -1, armed = null, wordEls = [], nowWord = null, lastProcessing = 0;
 
@@ -873,6 +885,7 @@ async function loadLibrary() {
   landed = true;
   drawLibrary();  // the library shows at once; clips can be slower, they may live on Drive
   api('/api/clips').then(c => { clips = c; drawLibrary(); }).catch(e => status(e.message, true));
+  loadPhotos();
   api('/api/videos').then(v => { vids = v; drawLibrary(); }).catch(e => onVideos && status(e.message, true));
   if (onVideos && vids.some(v => v.shelf === 'Posted' && Date.now() / 1000 - (v.stats?.at || 0) > 3600 && Object.values(v.posts || {}).some(x => x.post)))
     api('/api/videos/stats', {}).then(r => r.updated && api('/api/videos').then(v => { vids = v; drawLibrary(); })).catch(() => {});
@@ -952,10 +965,38 @@ function drawLibrary() {
       <b>${esc(cs[0].bundle || cs[0].folder)}</b>
       <small>${plural(cs.length, 'clip')}${cs[0].used ? ' · Used' : ''}</small>
     </a>`).join('');
-  $('#cards').innerHTML = shown.length || lone.length ? (stageFilter === 'completed' ? shelf('Unused', shown.filter(p => !isUsed(p))) + shelf('Used', shown.filter(isUsed)) + (lone.length ? `<h3 class="shelf">Clips Only</h3>${loneCards}` : '') : cards(shown)) : projects.length
+  const photoCards = stageFilter !== 'inbox' ? '' : photoGroups.filter(g => words.every(w => g.name.toLowerCase().includes(w))).map(g => `
+    <div class="tile" role="button" tabindex="0" data-name="" data-photos="${esc(g.id)}" title="Name these photos and save them to Photos">
+      <div class="dur"><div class="thumb" style="background-image:url('${photoUrl(g, g.files[0])}')"></div><i class="num">${g.files.length}</i></div>
+      <b>${esc(g.name || 'New photos')}</b>
+      <small>${plural(g.files.length, 'photo')} · Click to name and save</small>
+    </div>`).join('');
+  if (photoCards && !shown.length) return $('#cards').innerHTML = photoCards;
+  $('#cards').innerHTML = photoCards + (shown.length || lone.length ? (stageFilter === 'completed' ? shelf('Unused', shown.filter(p => !isUsed(p))) + shelf('Used', shown.filter(isUsed)) + (lone.length ? `<h3 class="shelf">Clips Only</h3>${loneCards}` : '') : cards(shown)) : projects.length
     ? `<div class="empty" style="grid-column:1/-1">${$('#search').value ? `${icon('search')}<b>No Results</b>Nothing matches “${esc($('#search').value)}”.` : `${icon(STAGES[stageFilter][1])}<b>Nothing in ${STAGES[stageFilter][0]}</b>${stageFilter === 'inbox' ? 'Drop videos on this window, or upload them to the Inbox folder on Drive.' : ''}`}</div>`
-    : `<div class="empty" style="grid-column:1/-1">${icon('tray')}<b>No Footage Yet</b>Click Add Videos… or drop videos on this window. They’ll appear here once transcribed.</div>`;
+    : `<div class="empty" style="grid-column:1/-1">${icon('tray')}<b>No Footage Yet</b>Click Add Videos… or drop videos on this window. They’ll appear here once transcribed.</div>`);
 }
+// ---------- photos: named in the inbox, then saved as they are to Photos/<name> ----------
+const photoUrl = (g, file) => `/photothumb/${g.id.split('/').map(enc).join('/')}/${enc(file)}`;
+function loadPhotos() {
+  return api('/api/photos').then(g => { if (JSON.stringify(g) !== JSON.stringify(photoGroups)) { photoGroups = g; drawLibrary(); } }).catch(() => {});
+}
+function namePhotos(id) {
+  const g = openPhotos = photoGroups.find(x => x.id === id);
+  if (!g) return;
+  $('#phototext').textContent = `${plural(g.files.length, 'photo')} from the ${g.id.startsWith('drive/') ? 'Drive' : 'local'} inbox. They’re saved as they are to their own folder in Photos.`;
+  $('#photogrid').innerHTML = g.files.map(f => `<img loading="lazy" alt="${esc(f)}" title="${esc(f)}" src="${photoUrl(g, f)}">`).join('');
+  $('#photoname').value = g.name;
+  $('#photodlg').returnValue = '';
+  $('#photodlg').showModal();
+}
+$('#cards').addEventListener('click', e => { const t = e.target.closest('[data-photos]'); if (t) namePhotos(t.dataset.photos); });
+$('#cards').addEventListener('keydown', e => { const t = e.target.closest('[data-photos]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); namePhotos(t.dataset.photos); } });
+$('#photodlg').onclose = () => $('#photodlg').returnValue === 'ok' && run($('#cards'), `Saving ${plural(openPhotos.files.length, 'photo')}…`, async () => {
+  const r = await api('/api/photos/save', {id: openPhotos.id, name: $('#photoname').value});
+  await loadPhotos();
+  status(`Saved ${plural(r.count, 'photo')} to Photos/${r.folder}`);
+});
 const previewOf = c => `/final/${enc(c.folder)}/${enc(c.stem + '.preview.mp4')}`;  // small, so browsing never fetches the full clip from Drive
 const clipTitle = c => c.name || (c.text ? `“${c.text.split(' ').slice(0, 7).join(' ')}…”` : c.source);  // an unnamed clip by what's said in it
 const clipKey = c => `${c.project}/${c.stem}`;
@@ -2899,15 +2940,15 @@ addEventListener('drop', async e => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   document.body.classList.remove('dropping');
-  const vids = [...e.dataTransfer.files].filter(f => /\.(mov|mp4|m4v)$/i.test(f.name));
-  if (!vids.length) return status('Only .mov, .mp4 and .m4v videos can be added', true);
+  const vids = [...e.dataTransfer.files].filter(f => /\.(mov|mp4|m4v|heic|jpe?g|png|webp)$/i.test(f.name));
+  if (!vids.length) return status('Only videos (.mov, .mp4, .m4v) and photos (.heic, .jpg, .png, .webp) can be added', true);
   try {
     for (const [i, f] of vids.entries()) {
       status(`Adding ${i + 1} of ${vids.length}: ${f.name}…`, false, true);
       const r = await fetch('/api/upload/' + enc(f.name), {method: 'PUT', body: f});
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
     }
-    status(`Added ${plural(vids.length, 'video')} to the inbox; each appears once it’s transcribed`);
+    status(`Added ${plural(vids.length, 'file')} to the inbox; videos appear once they’re transcribed, photos in a few seconds`);
   } catch (err) { status(err.message, true); }
   poll();
 });
@@ -2930,6 +2971,7 @@ async function poll() {
     }
     $('#claudehint').textContent = {plan: 'Uses your Claude plan', api: 'Uses your API key'}[s.claude] || 'Needs Claude Code or an API key';
     if (lastProcessing && !s.transcribing) loadLibrary();
+    else if (stageFilter === 'inbox' && !$('#library').hidden) loadPhotos();
     lastProcessing = s.transcribing;
   } catch (e) { $('#inbox').textContent = 'Footage Flow isn’t running'; }
 }
